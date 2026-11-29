@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-11-29
+
+### Fixed
+
+- A plug that belonged to a printer removed from Connect can be given to another printer again. Before, the removed printer kept the plug, and the set-up said "Another printer already uses this plug and relay" even after reinstalling the extension. The removed printer's assignment is now left out, and dropped when another printer takes the plug. A plug of a printer Connect still lists stays protected, and nothing is dropped while the list of printers cannot be read. ([#2](https://github.com/Pixelplanet/connect-power-control/issues/2))
+
 ## 0.6.1 - 2026-11-28
 
 ### Fixed

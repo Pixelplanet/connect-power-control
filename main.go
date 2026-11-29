@@ -37,7 +37,7 @@ import (
 const (
 	name    = "connect-power-control"
 	logName = "connect-power-control"
-	release = extension.Version("0.6.1")
+	release = extension.Version("0.6.2")
 
 	defaultMQTTPort     = 1883
 	defaultMQTTTLSPort  = 8883
@@ -875,6 +875,9 @@ type module struct {
 	// usage.json. Each is taken before mu, never while mu is held.
 	configsSaveMu sync.Mutex
 	usageSaveMu   sync.Mutex
+	// listPrinters reads every printer Connect lists; nil reads the host.
+	// Tests set it, since they have no device API.
+	listPrinters func(ctx context.Context) (map[string]string, error)
 	// idle is since when each printer is on with nothing to do, for the
 	// printers an idle time counts for.
 	idle map[string]*idleClock
@@ -4556,6 +4559,55 @@ func (m *module) visiblePrinters(ctx context.Context, principal string) (map[str
 	}
 }
 
+// removedPrinters answers which of ids Connect no longer lists. When the list
+// cannot be read it answers none, so an assignment is never taken for one of
+// a removed printer on a guess.
+func (m *module) removedPrinters(ctx context.Context, ids []string) map[string]bool {
+	if len(ids) == 0 {
+		return nil
+	}
+	list := m.listPrinters
+	if list == nil {
+		list = func(ctx context.Context) (map[string]string, error) { return m.visiblePrinters(ctx, "") }
+	}
+	listed, err := list(ctx)
+	if err != nil || len(listed) == 0 {
+		return nil
+	}
+	gone := make(map[string]bool)
+	for _, id := range ids {
+		if _, ok := listed[id]; !ok {
+			gone[id] = true
+		}
+	}
+	return gone
+}
+
+// forgetPrinters drops the plug assignment and the auto-off state of printers
+// Connect no longer lists, and writes configs.json.
+func (m *module) forgetPrinters(ids []string) error {
+	m.configsSaveMu.Lock()
+	defer m.configsSaveMu.Unlock()
+	m.mu.Lock()
+	for _, id := range ids {
+		delete(m.configs, id)
+		delete(m.trackers, id)
+		delete(m.skips, id)
+		delete(m.idle, id)
+		delete(m.lost, id)
+	}
+	dir := m.dataDir
+	snapshot := make(map[string]DeviceConfig, len(m.configs))
+	for k, v := range m.configs {
+		snapshot[k] = v
+	}
+	m.mu.Unlock()
+	if dir == "" {
+		return nil
+	}
+	return writeJSONAtomic(filepath.Join(dir, configsFileName), snapshot)
+}
+
 type statusResponse struct {
 	DeviceID            string         `json:"device_id"`
 	MQTTConfigured      bool           `json:"mqtt_configured"`
@@ -4791,14 +4843,20 @@ func (m *module) routes() http.Handler {
 		s := m.settings()
 		m.mu.RLock()
 		configsCopy := make(map[string]DeviceConfig, len(m.configs))
+		ids := make([]string, 0, len(m.configs))
 		for k, v := range m.configs {
 			configsCopy[k] = v.redacted()
+			ids = append(ids, k)
 		}
 		discovered := m.discoveredListLocked()
 		up := m.mqttUp
 		broker := m.mqttBroker
 		errMsg := m.mqttError
 		m.mu.RUnlock()
+		// A printer removed from Connect holds no plug any more.
+		for id := range m.removedPrinters(r.Context(), ids) {
+			delete(configsCopy, id)
+		}
 		var haEntities []HAEntity
 		if s.haConfigured() {
 			haEntities, _ = m.fetchHAEntities(r.Context(), s)
@@ -4879,14 +4937,32 @@ func (m *module) routes() http.Handler {
 		relayIdx := normalizedCfg.relayIndex()
 		if candidateKey != "" {
 			m.mu.RLock()
-			var conflictID string
+			var conflicts []string
 			for otherID, otherCfg := range m.configs {
 				if otherID != deviceID && otherCfg.configured() && otherCfg.plugKey() == candidateKey && otherCfg.relayIndex() == relayIdx {
-					conflictID = otherID
-					break
+					conflicts = append(conflicts, otherID)
 				}
 			}
 			m.mu.RUnlock()
+			// The plug of a printer that was removed from Connect is free:
+			// its assignment is dropped, and only a printer Connect still
+			// lists keeps the plug.
+			gone := m.removedPrinters(r.Context(), conflicts)
+			var stale []string
+			conflictID := ""
+			for _, id := range conflicts {
+				if gone[id] {
+					stale = append(stale, id)
+				} else if conflictID == "" {
+					conflictID = id
+				}
+			}
+			if conflictID == "" && len(stale) > 0 {
+				if err := m.forgetPrinters(stale); err != nil {
+					refuse(w, r, InternalError.New(err.Error()))
+					return
+				}
+			}
 			if conflictID != "" {
 				refuse(w, r, TopicInUse.New("plug relay is already assigned to another printer").
 					With(fault.StringParam("topic", candidateKey), fault.StringParam("device", conflictID)))
