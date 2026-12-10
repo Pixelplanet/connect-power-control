@@ -107,7 +107,9 @@ The records are files under `energy/` in the extension's data directory: energy 
 
 ## Events
 
-The extension tells the server's event stream four things. A webhook or MQTT sink that you set up on the server delivers them; the extension itself sends nothing anywhere. The server asks you to approve the events when you install or update the extension. Without the approval nothing is sent, and nothing else changes.
+The extension tells the server's event stream four things; the extension itself sends nothing anywhere. The server asks you to approve the events when you install or update the extension. Without the approval nothing is sent, and nothing else changes.
+
+The events reach the server's own event stream (`GET /api/v1/events`). Prusa Connect up to 0.1.0-beta.3 does not pass an extension's events on to a webhook or MQTT sink, only the printers' own events, so a sink does not deliver them yet ([prusa3d/prusa-connect#209](https://github.com/prusa3d/prusa-connect/issues/209)). Until it does, the figures of finished prints can be read from `GET /api/v1/modules/com.github.aux.pixelplanet.connect-power-control/energy?span=day` (the `prints` list, newest first).
 
 | event | sent when |
 |---|---|
