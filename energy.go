@@ -123,15 +123,21 @@ func (a *slotAcc) add(b slotAcc) {
 
 type pendingPrint struct {
 	DeviceID string
-	Record   PrintPowerRecord
+	// DeviceName is the printer's name when the print closed, for the event
+	// print.recorded. It is not stored.
+	DeviceName string
+	Record     PrintPowerRecord
 }
 
 type energyStore struct {
 	// Under module.mu.
 	pending       map[string]map[string]*[slotsPerDay]slotAcc // day -> printer -> slots
 	pendingPrints []pendingPrint
-	lastFlush     time.Time
-	lastPruneDay  string
+	// recorded are the prints a flush added to the print store and that
+	// print.recorded has not told yet.
+	recorded     []pendingPrint
+	lastFlush    time.Time
+	lastPruneDay string
 
 	// Under io. io is taken first; module.mu may be taken inside it for a
 	// short copy. io is never taken while module.mu is held.
@@ -306,13 +312,19 @@ func (m *module) recordEnergyLocked(deviceID string, from, to time.Time, step en
 
 // queuePrintLocked keeps a finished print for the next flush.
 func (m *module) queuePrintLocked(deviceID string, rec PrintPowerRecord) {
+	m.queueNamedPrintLocked(deviceID, "", rec)
+}
+
+// queueNamedPrintLocked keeps a finished print for the next flush, with the
+// printer's name for the event the flush leads to.
+func (m *module) queueNamedPrintLocked(deviceID, deviceName string, rec PrintPowerRecord) {
 	if m.dataDir == "" || rec.EndedAt == nil || rec.EndedAt.UTC().Year() < minSaneYear {
 		return
 	}
 	ended := *rec.EndedAt
 	rec.EndedAt = &ended
 	rec.Active = false
-	m.energy.pendingPrints = append(m.energy.pendingPrints, pendingPrint{DeviceID: deviceID, Record: rec})
+	m.energy.pendingPrints = append(m.energy.pendingPrints, pendingPrint{DeviceID: deviceID, DeviceName: deviceName, Record: rec})
 }
 
 // energyFlushDue is true when a print is queued, or when slots are pending
@@ -646,7 +658,7 @@ func endOf(rec PrintPowerRecord) time.Time {
 // in. A print is stored once: one with the same printer and the same start
 // second that is already there wins. It answers the prints it could not
 // write.
-func (s *energyStore) writePrintsLocked(dir string, prints []pendingPrint) (failed []pendingPrint, err error) {
+func (s *energyStore) writePrintsLocked(dir string, prints []pendingPrint) (failed, added []pendingPrint, err error) {
 	byMonth := make(map[string][]pendingPrint)
 	for _, p := range prints {
 		month := p.Record.EndedAt.UTC().Format(monthLayout)
@@ -660,23 +672,29 @@ func (s *energyStore) writePrintsLocked(dir string, prints []pendingPrint) (fail
 
 	var errs []error
 	for _, month := range months {
-		if writeErr := writePrintsMonth(dir, month, byMonth[month]); writeErr != nil {
+		monthAdded, writeErr := writePrintsMonth(dir, month, byMonth[month])
+		if writeErr != nil {
 			errs = append(errs, fmt.Errorf("prints of %s: %w", month, writeErr))
 			failed = append(failed, byMonth[month]...)
+			continue
 		}
+		added = append(added, monthAdded...)
 	}
-	return failed, errors.Join(errs...)
+	return failed, added, errors.Join(errs...)
 }
 
-func writePrintsMonth(dir, month string, prints []pendingPrint) error {
+// writePrintsMonth adds prints to the file of one month. added are the ones
+// it holds now and did not hold before: not a second copy of a print, and
+// not one a full month dropped.
+func writePrintsMonth(dir, month string, prints []pendingPrint) (added []pendingPrint, err error) {
 	path := printsPath(dir, month)
 	f, state, err := readPrintsFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if state == storedNewer {
 		fmt.Fprintf(os.Stderr, "%s: %s was written by a newer version and is left alone; %d prints are not kept\n", logName, filepath.Base(path), len(prints))
-		return nil
+		return nil, nil
 	}
 	f.V = energyFileVersion
 	f.Month = month
@@ -700,7 +718,7 @@ func writePrintsMonth(dir, month string, prints []pendingPrint) error {
 			if !seen {
 				stored, _, readErr := readPrintsFile(printsPath(dir, other))
 				if readErr != nil {
-					return readErr
+					return nil, readErr
 				}
 				of = startsOf(stored)
 				started[other] = of
@@ -720,19 +738,23 @@ func writePrintsMonth(dir, month string, prints []pendingPrint) error {
 		have.add(p.DeviceID, rec)
 		f.Prints[p.DeviceID] = append(f.Prints[p.DeviceID], rec)
 		touched[p.DeviceID] = true
+		added = append(added, p)
 	}
 	for id := range touched {
 		list := f.Prints[id]
 		sort.SliceStable(list, func(i, j int) bool { return endOf(list[i]).Before(endOf(list[j])) })
 	}
 	if !changed {
-		return nil
+		return nil, nil
 	}
 	raw, err := json.Marshal(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return writeFileAtomic(path, raw)
+	if err = writeFileAtomic(path, raw); err != nil {
+		return nil, err
+	}
+	return added, nil
 }
 
 // saveEnergy writes what is pending. It reads each file, adds the pending
@@ -782,13 +804,15 @@ func (m *module) saveEnergy() error {
 
 	if len(prints) > 0 {
 		failed := prints
+		var added []pendingPrint
 		err := os.MkdirAll(filepath.Join(dir, energyPrintsDir), 0o700)
 		if err == nil {
-			failed, err = s.writePrintsLocked(dir, prints)
+			failed, added, err = s.writePrintsLocked(dir, prints)
 		}
 		if err != nil {
 			errs = append(errs, err)
 		}
+		m.keepRecordedPrints(added)
 		if len(failed) > 0 {
 			m.mu.Lock()
 			s.pendingPrints = append(failed, s.pendingPrints...)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/wirerpc"
 )
 
-// The extension tells the host's event stream three things: a printer was
-// turned off by itself, such a turn-off failed, and a plug or its broker went
-// away while its printer was printing. The host gives each the type
+// The extension tells the host's event stream four things: a printer was
+// turned off by itself, such a turn-off failed, a plug or its broker went
+// away while its printer was printing, and a print's energy record closed. The host gives each the type
 // module.yaml names for its endpoint, and the operator's own webhook or MQTT
 // sink delivers it. The extension itself sends nothing anywhere.
 //
@@ -25,6 +26,12 @@ const (
 	endpointAutoOffDone   = "auto_off_done"
 	endpointAutoOffFailed = "auto_off_failed"
 	endpointPlugLost      = "plug_lost"
+	endpointPrintRecorded = "print_recorded"
+
+	// maxRecordedQueue bounds the prints waiting for print.recorded. A flush
+	// adds what it wrote and the next tick tells it, so the queue is short
+	// unless the tick does not run.
+	maxRecordedQueue = 64
 
 	// emitTimeout bounds one event, so a host that does not answer cannot
 	// hold up the tick.
@@ -67,6 +74,28 @@ type plugLostEvent struct {
 	Cause string `json:"cause"`
 }
 
+// printRecordedEvent is the payload of print.recorded: the row of the
+// Prints table on the Energy tab, told once when the print's record closes.
+type printRecordedEvent struct {
+	DeviceID    string    `json:"device_id"`
+	DeviceName  string    `json:"device_name,omitempty"`
+	JobID       string    `json:"job_id,omitempty"`
+	FileName    string    `json:"file_name"`
+	Outcome     string    `json:"outcome"`
+	StartedAt   time.Time `json:"started_at"`
+	EndedAt     time.Time `json:"ended_at"`
+	DurationSec int       `json:"duration_sec"`
+	EnergyWh    float64   `json:"energy_wh"`
+	// Cost is null with no price, and for a print with no reading.
+	Cost     *float64 `json:"cost"`
+	Currency string   `json:"currency"`
+	// MeteredSec is how long the plug was on with a reading during the print.
+	MeteredSec int `json:"metered_sec"`
+	// EndEstimated says the print ended while nothing was sampled, so its end
+	// is the last sample before that time.
+	EndEstimated bool `json:"end_estimated"`
+}
+
 // eventKey is the routing key of an event: the printer's id where the host
 // takes it as one, else none.
 func eventKey(deviceID string) string {
@@ -85,10 +114,7 @@ func eventKey(deviceID string) string {
 // caller: an event that cannot be told is dropped. The caller does not hold
 // m.mu.
 func (m *module) emitEvent(ctx context.Context, endpoint, deviceID string, data any) {
-	if m.events == nil || m.eventsOff.Load() {
-		return
-	}
-	if _, off := m.eventOff.Load(endpoint); off {
+	if !m.eventMayBeTold(endpoint) {
 		return
 	}
 
@@ -113,6 +139,72 @@ func (m *module) emitEvent(ctx context.Context, endpoint, deviceID string, data 
 	// Anything else is of the moment. This event is dropped, and said once.
 	if _, logged := m.eventLogged.LoadOrStore(endpoint, true); !logged {
 		fmt.Fprintf(os.Stderr, "%s: the event %s was not told to the server: %v\n", logName, endpoint, err)
+	}
+}
+
+// eventMayBeTold is false where an event of this endpoint is known to go
+// nowhere: no emitter, a host that serves no bus.emit, or an endpoint the
+// operator did not approve.
+func (m *module) eventMayBeTold(endpoint string) bool {
+	if m.events == nil || m.eventsOff.Load() {
+		return false
+	}
+	_, off := m.eventOff.Load(endpoint)
+	return !off
+}
+
+// keepRecordedPrints keeps the prints a flush added to the print store, for
+// print.recorded. A print is in the store, and so in the Prints table, before
+// it is told. The caller does not hold m.mu.
+func (m *module) keepRecordedPrints(added []pendingPrint) {
+	if len(added) == 0 || !m.eventMayBeTold(endpointPrintRecorded) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	q := append(m.energy.recorded, added...)
+	if over := len(q) - maxRecordedQueue; over > 0 {
+		q = q[over:]
+	}
+	m.energy.recorded = q
+}
+
+// tellRecordedPrints tells print.recorded for each print a flush added to
+// the print store, priced by the rule of the Energy tab. The caller holds no
+// lock.
+func (m *module) tellRecordedPrints(ctx context.Context) {
+	m.mu.Lock()
+	queued := m.energy.recorded
+	m.energy.recorded = nil
+	m.mu.Unlock()
+
+	for _, p := range queued {
+		if !m.eventMayBeTold(endpointPrintRecorded) {
+			return
+		}
+		rec := p.Record
+		if rec.EndedAt == nil {
+			continue
+		}
+		costs, _, currency := m.priceRecords(p.DeviceID, m.clock(), []pricedSpan{{
+			started: rec.StartedAt, ended: *rec.EndedAt, energyWh: rec.EnergyWh,
+			skip: rec.EnergyWh <= 0 && rec.MeteredSec <= 0,
+		}})
+		m.emitEvent(ctx, endpointPrintRecorded, p.DeviceID, printRecordedEvent{
+			DeviceID:     p.DeviceID,
+			DeviceName:   p.DeviceName,
+			JobID:        clip(rec.JobID),
+			FileName:     clip(rec.FileName),
+			Outcome:      clip(rec.Outcome),
+			StartedAt:    rec.StartedAt.UTC(),
+			EndedAt:      rec.EndedAt.UTC(),
+			DurationSec:  rec.DurationSec,
+			EnergyWh:     round3(rec.EnergyWh),
+			Cost:         costs[0],
+			Currency:     currency,
+			MeteredSec:   int(math.Round(rec.MeteredSec)),
+			EndEstimated: rec.EndEstimated,
+		})
 	}
 }
 

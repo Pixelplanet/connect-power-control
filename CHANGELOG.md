@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-10
+
+### New
+
+- The extension tells the server's event stream when a print's energy record closes, as `print.recorded`. It holds the figures of the print's row on the Energy tab: the printer, the job, the file, the outcome, the start and end, the duration, the energy, the cost and its currency, the metered time and whether the end is estimated. It is sent once per print, also for a failed or cancelled one, and only after a print that went on through a restart or a short absence has really ended. A webhook or MQTT sink on the server delivers it, so Home Assistant can take the figures from it instead of working them out from the plug's counter. The update asks you to approve the new event; without the approval nothing is sent and nothing else changes. ([#3](https://github.com/Pixelplanet/connect-power-control/issues/3))
+
 ## 0.6.2 - 2026-11-29
 
 ### Fixed

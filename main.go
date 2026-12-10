@@ -37,7 +37,7 @@ import (
 const (
 	name    = "connect-power-control"
 	logName = "connect-power-control"
-	release = extension.Version("0.6.2")
+	release = extension.Version("0.7.0")
 
 	defaultMQTTPort     = 1883
 	defaultMQTTTLSPort  = 8883
@@ -3359,7 +3359,7 @@ func (m *module) updateDeviceUsage(deviceID string, cfg DeviceConfig, safety pri
 		if len(u.PrintHistory) > maxPrintHistory {
 			u.PrintHistory = u.PrintHistory[:maxPrintHistory]
 		}
-		m.queuePrintLocked(deviceID, doneCopy)
+		m.queueNamedPrintLocked(deviceID, safety.DeviceName, doneCopy)
 		dirtyDisk = true
 	}
 
@@ -4255,6 +4255,7 @@ func (m *module) stepAutoOff(ctx context.Context) {
 
 	if len(assigned) == 0 {
 		m.flushEnergyIfDue()
+		m.tellRecordedPrints(ctx)
 		return
 	}
 
@@ -4278,6 +4279,7 @@ func (m *module) stepAutoOff(ctx context.Context) {
 	// the two, usage.json still names the print as running; the restart ends
 	// it again and the print store keeps the copy it already has.
 	m.flushEnergyIfDue()
+	m.tellRecordedPrints(ctx)
 	if anyDirty || (hasActiveUsage && m.shouldPeriodicSaveUsage(60*time.Second)) {
 		if err := m.saveAllUsage(); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: save usage: %v\n", logName, err)

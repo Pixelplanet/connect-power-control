@@ -107,13 +107,14 @@ The records are files under `energy/` in the extension's data directory: energy 
 
 ## Events
 
-The extension tells the server's event stream three things. A webhook or MQTT sink that you set up on the server delivers them; the extension itself sends nothing anywhere. The server asks you to approve the three events when you install or update the extension. Without the approval nothing is sent, and nothing else changes.
+The extension tells the server's event stream four things. A webhook or MQTT sink that you set up on the server delivers them; the extension itself sends nothing anywhere. The server asks you to approve the events when you install or update the extension. Without the approval nothing is sent, and nothing else changes.
 
 | event | sent when |
 |---|---|
 | `auto_off.done` | the extension turned a printer off, after a print or because it was on and idle |
 | `auto_off.failed` | such a turn-off failed. Sent once for a turn-off that fails, not for every new try |
 | `plug.lost` | a plug, or the MQTT broker it is reached through, was away for a minute while its printer was printing. Sent once per print |
+| `print.recorded` | a print's energy record closed and the print appears in the Prints table on the Energy tab. Sent once per print, also for a failed or cancelled one, and only after a print that went on through a restart or a short absence has really ended |
 
 The server puts its own name for the extension in front of each event type.
 
@@ -121,6 +122,7 @@ What an event holds:
 
 - `auto_off.done` and `auto_off.failed`: `device_id`, `device_name`, `job_id` when the print is known, and `reason`, which is `print_finished` or `idle`. A failed turn-off also holds `error`, the cause in words.
 - `plug.lost`: `device_id`, `device_name`, `job_id` when the print is known, `driver`, and `cause`, which is `plug_offline` or `broker_offline`.
+- `print.recorded`: the figures of the print's row on the Energy tab. These are `device_id`, `device_name`, `job_id` when the print is known, `file_name`, `outcome` (`finished`, `failed`, `cancelled` or `interrupted`), `started_at`, `ended_at`, `duration_sec`, `energy_wh`, `cost` (null with no price, or for a print with no reading), `currency`, `metered_sec` (how long the plug gave a reading during the print) and `end_estimated` (the print ended while nothing was sampled, so its end is the last sample before that).
 
 No event holds an address, a topic, a password or a token.
 

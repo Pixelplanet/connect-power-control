@@ -511,7 +511,7 @@ func TestModuleYAMLDeclaresTheEndpointsTheCodeNames(t *testing.T) {
 		declared[endpoint] = strings.TrimSpace(tail)
 	}
 
-	named := []string{endpointAutoOffDone, endpointAutoOffFailed, endpointPlugLost}
+	named := []string{endpointAutoOffDone, endpointAutoOffFailed, endpointPlugLost, endpointPrintRecorded}
 	if len(declared) != len(named) {
 		t.Fatalf("module.yaml declares %v, the code names %v", declared, named)
 	}
