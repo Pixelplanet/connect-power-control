@@ -266,6 +266,41 @@
         autocomplete: 'off',
       }}
     />
+    {#if draft.driver === 'esphome_http'}
+      <Field
+        label={t('power.field.espSwitch.label')}
+        description={t('power.field.espSwitch.hint')}
+        control={Input}
+        controlProps={{
+          value: draft.espSwitch,
+          oninput: typed((value) => (draft.espSwitch = value)),
+          placeholder: t('power.field.espSwitch.example'),
+          autocomplete: 'off',
+        }}
+      />
+      <Field
+        label={t('power.field.espPower.label')}
+        description={t('power.field.espPower.hint')}
+        control={Input}
+        controlProps={{
+          value: draft.espPowerSensor,
+          oninput: typed((value) => (draft.espPowerSensor = value)),
+          placeholder: t('power.field.espPower.example'),
+          autocomplete: 'off',
+        }}
+      />
+      <Field
+        label={t('power.field.user.label')}
+        description={t('power.field.user.hint')}
+        control={Input}
+        controlProps={{
+          value: draft.httpUser,
+          oninput: typed((value) => (draft.httpUser = value)),
+          placeholder: t('power.field.optional'),
+          autocomplete: 'off',
+        }}
+      />
+    {/if}
     <Field
       label={t('power.field.password.label')}
       description={t('power.field.password.hint')}

@@ -3,7 +3,7 @@
   "info": {
     "title": "connect-power-control",
     "version": "0.7.0",
-    "description": "Multi-driver smart plug control and energy monitoring per printer (Tasmota, Shelly Gen1/Gen2+, Zigbee2MQTT, ESPHome, OpenBeken, Generic MQTT, and Home Assistant)."
+    "description": "Multi-driver smart plug control and energy monitoring per printer (Tasmota, Shelly Gen1/Gen2+, Zigbee2MQTT, ESPHome (MQTT or web server), OpenBeken, Generic MQTT, and Home Assistant)."
   },
   "paths": {
     "/settings": {

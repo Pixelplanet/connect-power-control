@@ -39,7 +39,7 @@ Switches and monitors the smart plug of each printer inside Prusa Connect Local:
 
 ## Features
 
-- **Ten plug drivers in one extension**: Tasmota (MQTT or by IP address), Shelly Gen1 and Gen2+ (MQTT or by IP address), Zigbee2MQTT, ESPHome, OpenBeken, custom MQTT topics, and Home Assistant for Kasa, Tapo, Tuya, Matter and the rest.
+- **Eleven plug drivers in one extension**: Tasmota (MQTT or by IP address), Shelly Gen1 and Gen2+ (MQTT or by IP address), Zigbee2MQTT, ESPHome (MQTT or by IP address), OpenBeken, custom MQTT topics, and Home Assistant for Kasa, Tapo, Tuya, Matter and the rest.
 - **Guided setup**: pick the plug, pick how Connect reaches it, fill in only what that plug needs. Plugs the broker finds and Home Assistant entities are picked from a list. The dialog says whether the plug answered.
 - **Three ways to connect**:
   - **Your own MQTT broker**, with TLS, credentials and a connection test.

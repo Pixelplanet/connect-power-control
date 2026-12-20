@@ -306,7 +306,7 @@ func (s Settings) redacted() Settings {
 
 // DeviceConfig is persisted per printer in configs.json.
 type DeviceConfig struct {
-	Driver                string `json:"driver,omitempty"` // tasmota, tasmota_http, shelly_gen1, shelly_gen2, shelly_http, zigbee2mqtt, esphome, openbeken, generic_mqtt, homeassistant
+	Driver                string `json:"driver,omitempty"` // tasmota, tasmota_http, shelly_gen1, shelly_gen2, shelly_http, zigbee2mqtt, esphome, esphome_http, openbeken, generic_mqtt, homeassistant
 	Mode                  string `json:"mode,omitempty"`   // legacy: "mqtt" or "http"
 	TasmotaTopic          string `json:"tasmota_topic"`
 	HTTPHost              string `json:"http_host,omitempty"`
@@ -326,7 +326,11 @@ type DeviceConfig struct {
 	MQTTPowerJSONKey      string `json:"mqtt_power_json_key,omitempty"`
 	HAEntityID            string `json:"ha_entity_id,omitempty"`
 	HAPowerEntityID       string `json:"ha_power_entity_id,omitempty"`
-	RelayIndex            int    `json:"relay_index,omitempty"`
+	// ESPHomeSwitch and ESPHomePowerSensor name the entities of an ESPHome
+	// plug reached by its web server: their names as written in its YAML.
+	ESPHomeSwitch      string `json:"esphome_switch,omitempty"`
+	ESPHomePowerSensor string `json:"esphome_power_sensor,omitempty"`
+	RelayIndex         int    `json:"relay_index,omitempty"`
 	// AutoOffAfterPrint says whether the plug turns off after the print that
 	// runs now, or the next one. AutoOffDefault is what it goes back to once
 	// that print is over: a printer that turns off after every print has both.
@@ -358,6 +362,8 @@ func (c DeviceConfig) configured() bool {
 		return normalizeTopic(c.TasmotaTopic) != ""
 	case DriverTasmotaHTTP, DriverShellyHTTP:
 		return normalizeHTTPHost(c.HTTPHost) != ""
+	case DriverESPHomeHTTP:
+		return normalizeHTTPHost(c.HTTPHost) != "" && c.espHomeSwitch() != ""
 	case DriverShellyGen1:
 		return normalizeShellyGen1ID(c.TasmotaTopic) != ""
 	case DriverShellyGen2, DriverESPHome, DriverOpenBeken:
@@ -384,6 +390,10 @@ func (c DeviceConfig) plugKey() string {
 	case DriverShellyHTTP:
 		if h := normalizeHTTPHost(c.HTTPHost); h != "" {
 			return "shellyhttp:" + strings.ToLower(h)
+		}
+	case DriverESPHomeHTTP:
+		if h, sw := normalizeHTTPHost(c.HTTPHost), c.espHomeSwitch(); h != "" && sw != "" {
+			return "esphomehttp:" + strings.ToLower(h) + "#" + espHomeSwitchKey(sw)
 		}
 	case DriverShellyGen1:
 		if id := normalizeShellyGen1ID(c.TasmotaTopic); id != "" {
@@ -858,6 +868,10 @@ type module struct {
 	mqttWarning    string
 	embeddedBroker *EmbeddedBroker
 	httpClient     *http.Client
+	// espHomeNames holds the name each ESPHome entity last answered by, and
+	// espHomeLogins the login each ESPHome plug asked for.
+	espHomeNames   sync.Map
+	espHomeLogins  sync.Map
 	plugs          map[string]*PlugTelemetry
 	configs        map[string]DeviceConfig
 	trackers       map[string]*autoOffTracker
@@ -1332,6 +1346,10 @@ func (m *module) refreshConfigState(ctx context.Context, cfg DeviceConfig) {
 		if cfg.HTTPHost != "" {
 			_ = m.pollShellyHTTPPlug(ctx, cfg)
 		}
+	case DriverESPHomeHTTP:
+		if cfg.HTTPHost != "" {
+			_ = m.pollESPHomeHTTPPlug(ctx, cfg)
+		}
 	case DriverHomeAssistant:
 		if cfg.HAEntityID != "" {
 			_ = m.pollHomeAssistantPlug(ctx, cfg)
@@ -1458,6 +1476,13 @@ func (m *module) getConfig(_ context.Context, deviceID string) (DeviceConfig, er
 
 func normalizeDeviceConfig(cfg DeviceConfig) DeviceConfig {
 	d := cfg.effectiveDriver()
+	if d == DriverESPHomeHTTP {
+		cfg.ESPHomeSwitch = cfg.espHomeSwitch()
+		cfg.ESPHomePowerSensor = cfg.espHomePowerSensor()
+	} else {
+		cfg.ESPHomeSwitch = ""
+		cfg.ESPHomePowerSensor = ""
+	}
 
 	clearHTTP := func() {
 		cfg.HTTPHost = ""
@@ -1482,16 +1507,18 @@ func normalizeDeviceConfig(cfg DeviceConfig) DeviceConfig {
 	}
 
 	switch d {
-	case DriverTasmotaHTTP, DriverShellyHTTP:
+	case DriverTasmotaHTTP, DriverShellyHTTP, DriverESPHomeHTTP:
 		cfg.HTTPHost = normalizeHTTPHost(cfg.HTTPHost)
 		cfg.HTTPUser = strings.TrimSpace(cfg.HTTPUser)
 		cfg.TasmotaTopic = ""
 		clearGeneric()
 		clearHA()
-		if cfg.HTTPHost == "" {
+		if cfg.HTTPHost == "" || (d == DriverESPHomeHTTP && cfg.ESPHomeSwitch == "") {
 			cfg.Driver = ""
 			cfg.Mode = ""
 			clearHTTP()
+			cfg.ESPHomeSwitch = ""
+			cfg.ESPHomePowerSensor = ""
 		} else {
 			cfg.Driver = d
 			cfg.Mode = "http"
@@ -1594,7 +1621,7 @@ func normalizeDeviceConfig(cfg DeviceConfig) DeviceConfig {
 	}
 	if !cfg.configured() {
 		cfg.RelayIndex = 0
-	} else if cfg.Driver == DriverHomeAssistant || cfg.Driver == DriverGenericMQTT {
+	} else if cfg.Driver == DriverHomeAssistant || cfg.Driver == DriverGenericMQTT || cfg.Driver == DriverESPHomeHTTP {
 		cfg.RelayIndex = 1
 	} else {
 		cfg.RelayIndex = cfg.relayIndex()
@@ -1982,7 +2009,7 @@ func (m *module) discoverPlugs() {
 }
 
 func isDriverPrefixedKey(topic string) bool {
-	for _, p := range []string{"http:", "shellyhttp:", "shelly1:", "shelly2:", "z2m:", "esphome:", "openbeken:", "generic:", "ha:"} {
+	for _, p := range []string{"http:", "shellyhttp:", "esphomehttp:", "shelly1:", "shelly2:", "z2m:", "esphome:", "openbeken:", "generic:", "ha:"} {
 		if strings.HasPrefix(topic, p) {
 			return true
 		}
@@ -2501,7 +2528,7 @@ func (m *module) pollAssignedPlugsEnergy() {
 		}
 		d := cfg.effectiveDriver()
 		switch d {
-		case DriverTasmotaHTTP, DriverShellyHTTP, DriverHomeAssistant:
+		case DriverTasmotaHTTP, DriverShellyHTTP, DriverESPHomeHTTP, DriverHomeAssistant:
 			key := cfg.plugKey()
 			if _, dup := seenPoll[key]; !dup {
 				seenPoll[key] = struct{}{}
@@ -2570,6 +2597,8 @@ func (m *module) pollAssignedPlugsEnergy() {
 					_ = m.pollHTTPPlug(context.Background(), pc)
 				case DriverShellyHTTP:
 					_ = m.pollShellyHTTPPlug(context.Background(), pc)
+				case DriverESPHomeHTTP:
+					_ = m.pollESPHomeHTTPPlug(context.Background(), pc)
 				case DriverHomeAssistant:
 					_ = m.pollHomeAssistantPlug(context.Background(), pc)
 				}
@@ -2927,6 +2956,8 @@ func (m *module) switchDevicePower(ctx context.Context, cfg DeviceConfig, wantOn
 		return m.switchHTTPPlugVerified(ctx, cfg, cfg.relayIndex(), wantOn)
 	case DriverShellyHTTP:
 		return m.switchShellyHTTPPlugVerified(ctx, cfg, wantOn)
+	case DriverESPHomeHTTP:
+		return m.switchESPHomeHTTPPlugVerified(ctx, cfg, wantOn)
 	case DriverHomeAssistant:
 		return m.switchHomeAssistantPlugVerified(ctx, cfg, wantOn)
 	case DriverTasmota:
@@ -4454,6 +4485,8 @@ func (m *module) plugSnapshotLocked(cfg DeviceConfig) *PlugTelemetry {
 	switch d {
 	case DriverTasmotaHTTP, DriverShellyHTTP:
 		friendly = cfg.HTTPHost
+	case DriverESPHomeHTTP:
+		friendly = cfg.HTTPHost + " " + cfg.ESPHomeSwitch
 	case DriverHomeAssistant:
 		friendly = cfg.HAEntityID
 	case DriverGenericMQTT:
@@ -4926,6 +4959,10 @@ func (m *module) routes() http.Handler {
 			refuse(w, r, InvalidInput.New("invalid HTTP plug IP, hostname, or URL"))
 			return
 		}
+		if body.effectiveDriver() == DriverESPHomeHTTP && strings.TrimSpace(body.HTTPHost) != "" && body.espHomeSwitch() == "" {
+			refuse(w, r, InvalidInput.New("the name of the ESPHome switch is required"))
+			return
+		}
 		if body.effectiveDriver() == DriverHomeAssistant {
 			ent := strings.TrimSpace(body.HAEntityID)
 			pEnt := strings.TrimSpace(body.HAPowerEntityID)
@@ -4986,6 +5023,8 @@ func (m *module) routes() http.Handler {
 				_ = m.pollHTTPPlug(r.Context(), savedCfg)
 			case DriverShellyHTTP:
 				_ = m.pollShellyHTTPPlug(r.Context(), savedCfg)
+			case DriverESPHomeHTTP:
+				_ = m.pollESPHomeHTTPPlug(r.Context(), savedCfg)
 			case DriverHomeAssistant:
 				_ = m.pollHomeAssistantPlug(r.Context(), savedCfg)
 			}

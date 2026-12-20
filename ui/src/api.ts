@@ -12,6 +12,7 @@ export type PlugDriver =
   | 'shelly_http'
   | 'zigbee2mqtt'
   | 'esphome'
+  | 'esphome_http'
   | 'openbeken'
   | 'generic_mqtt'
   | 'homeassistant';
@@ -101,6 +102,10 @@ export interface DeviceConfig {
   mqtt_power_json_key?: string | undefined;
   ha_entity_id?: string | undefined;
   ha_power_entity_id?: string | undefined;
+  /** The ESPHome switch, by its name in the plug's YAML. */
+  esphome_switch?: string | undefined;
+  /** The ESPHome power sensor in watts, by its name in the YAML. Optional. */
+  esphome_power_sensor?: string | undefined;
   relay_index?: number | undefined;
   /** The plug turns off after the print that runs now, or the next one. */
   auto_off_after_print: boolean;
@@ -132,6 +137,8 @@ export function isDeviceConfigured(cfg: DeviceConfig | undefined): boolean {
     case 'tasmota_http':
     case 'shelly_http':
       return Boolean(cfg.http_host?.trim());
+    case 'esphome_http':
+      return Boolean(cfg.http_host?.trim() && cfg.esphome_switch?.trim());
     case 'homeassistant':
       return Boolean(cfg.ha_entity_id?.trim());
     case 'generic_mqtt':
@@ -149,6 +156,8 @@ export function driverDisplayTarget(cfg: DeviceConfig | undefined): string {
     case 'tasmota_http':
     case 'shelly_http':
       return cfg.http_host ?? '';
+    case 'esphome_http':
+      return `${cfg.http_host ?? ''} · ${cfg.esphome_switch ?? ''}`;
     case 'homeassistant':
       return cfg.ha_entity_id ?? '';
     case 'generic_mqtt':
