@@ -1,4 +1,4 @@
-// What a person picks when they set up a plug, and how that maps to the ten
+// What a person picks when they set up a plug, and how that maps to the eleven
 // drivers the process speaks. A person answers two questions: which plug they
 // have, and how Connect reaches it. The pair names one driver.
 //
@@ -104,7 +104,20 @@ export const PLUG_KINDS: readonly PlugKindInfo[] = [
     kind: 'esphome',
     name: 'power.plugType.esphome.name',
     hint: 'power.plugType.esphome.hint',
-    routes: mqttOnly('esphome'),
+    routes: [
+      {
+        driver: 'esphome_http',
+        transport: 'http',
+        label: 'power.route.http.label',
+        hint: 'power.route.esphomeHttp.hint',
+      },
+      {
+        driver: 'esphome',
+        transport: 'mqtt',
+        label: 'power.route.mqtt.label',
+        hint: 'power.route.esphomeMqtt.hint',
+      },
+    ],
   },
   {
     kind: 'openbeken',
@@ -210,6 +223,8 @@ export const DRIVER_FIELDS: Readonly<Record<PlugDriver, DriverFields>> = {
   openbeken: topicFields('openbeken', true),
   tasmota_http: hostFields,
   shelly_http: hostFields,
+  // An ESPHome switch is named by its entity, not by a relay number.
+  esphome_http: { ...hostFields, relays: false },
   generic_mqtt: {
     address: 'command',
     label: 'power.field.command.label',
@@ -237,6 +252,7 @@ export interface PlugDraft {
   topic: string;
   relay: number;
   httpHost: string;
+  httpUser: string;
   httpPassword: string;
   hasHttpPassword: boolean;
   /** The address the saved password belongs to. */
@@ -251,6 +267,8 @@ export interface PlugDraft {
   mqttPowerJsonKey: string;
   haEntityId: string;
   haPowerEntityId: string;
+  espSwitch: string;
+  espPowerSensor: string;
 }
 
 export const draftOf = (
@@ -261,6 +279,7 @@ export const draftOf = (
   topic: cfg?.tasmota_topic ?? '',
   relay: relayIndexOf(cfg),
   httpHost: textOr(cfg?.http_host, suggestedHost),
+  httpUser: cfg?.http_user ?? '',
   httpPassword: '',
   hasHttpPassword: Boolean(cfg?.has_http_password),
   savedHttpHost: cfg?.http_host ?? '',
@@ -274,6 +293,8 @@ export const draftOf = (
   mqttPowerJsonKey: cfg?.mqtt_power_json_key ?? '',
   haEntityId: cfg?.ha_entity_id ?? '',
   haPowerEntityId: cfg?.ha_power_entity_id ?? '',
+  espSwitch: cfg?.esphome_switch ?? '',
+  espPowerSensor: cfg?.esphome_power_sensor ?? '',
 });
 
 /**
@@ -298,7 +319,8 @@ export const addressOf = (draft: PlugDraft): string => {
 };
 
 export const draftComplete = (draft: PlugDraft): boolean =>
-  addressOf(draft) !== '';
+  addressOf(draft) !== '' &&
+  (draft.driver !== 'esphome_http' || draft.espSwitch.trim() !== '');
 
 /** The relay a draft names, which is the first for a driver with one relay. */
 export const relayOf = (draft: PlugDraft): number =>
@@ -329,6 +351,11 @@ export const configOf = (
       body.keep_http_password =
         draft.httpPassword === '' && keepsPlugPassword(draft);
       body.relay_index = relayOf(draft);
+      if (draft.driver === 'esphome_http') {
+        body.http_user = draft.httpUser.trim();
+        body.esphome_switch = draft.espSwitch.trim();
+        body.esphome_power_sensor = draft.espPowerSensor.trim();
+      }
       break;
     case 'entity':
       body.mode = 'ha';
@@ -368,6 +395,8 @@ export const clearedConfig = (
   ha_entity_id: '',
   ha_power_entity_id: '',
   mqtt_command_topic: '',
+  esphome_switch: '',
+  esphome_power_sensor: '',
   auto_off_after_print: existing?.auto_off_after_print ?? false,
   auto_off_default: existing?.auto_off_default,
   cooldown_sec: existing?.cooldown_sec,
@@ -398,6 +427,19 @@ export const withAutoOff = (
 });
 
 /**
+ * One key for all the names that may reach one ESPHome switch: its name, its
+ * object ID and the ids the plug shows. It matches espHomeSwitchKey in the
+ * process, which refuses a switch another printer has.
+ */
+export const espSwitchKey = (name: string): string =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/^switch\/\s*(?=.)/, '')
+    .replace(/[^a-z0-9_/\u0080-\uffff-]/g, '_')
+    .replace(/^switch-(?=.)/, '');
+
+/**
  * Whether a saved plug is the one a draft names: the same driver, the same
  * address and the same relay. One relay switches one printer.
  */
@@ -414,7 +456,10 @@ export const namesSamePlug = (
     case 'host':
       return (
         (saved.http_host ?? '').trim().toLowerCase() === address &&
-        relayIndexOf(saved) === relayOf(draft)
+        relayIndexOf(saved) === relayOf(draft) &&
+        (draft.driver !== 'esphome_http' ||
+          espSwitchKey(saved.esphome_switch ?? '') ===
+            espSwitchKey(draft.espSwitch))
       );
     case 'entity':
       return (saved.ha_entity_id ?? '').trim().toLowerCase() === address;

@@ -23,6 +23,7 @@ const (
 	DriverShellyHTTP    = "shelly_http"
 	DriverZigbee2MQTT   = "zigbee2mqtt"
 	DriverESPHome       = "esphome"
+	DriverESPHomeHTTP   = "esphome_http"
 	DriverOpenBeken     = "openbeken"
 	DriverGenericMQTT   = "generic_mqtt"
 	DriverHomeAssistant = "homeassistant"
@@ -54,6 +55,8 @@ func normalizeDriverName(raw string) string {
 		return DriverZigbee2MQTT
 	case DriverESPHome:
 		return DriverESPHome
+	case DriverESPHomeHTTP:
+		return DriverESPHomeHTTP
 	case DriverOpenBeken:
 		return DriverOpenBeken
 	case DriverGenericMQTT:
@@ -156,7 +159,7 @@ func (c DeviceConfig) usesMQTT() bool {
 
 func (c DeviceConfig) usesHTTP() bool {
 	switch c.effectiveDriver() {
-	case DriverTasmotaHTTP, DriverShellyHTTP:
+	case DriverTasmotaHTTP, DriverShellyHTTP, DriverESPHomeHTTP:
 		return true
 	default:
 		return false

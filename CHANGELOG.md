@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 - 2026-12-20
+
+### New
+
+- ESPHome plugs can be reached directly by IP address, with no MQTT broker, through the REST API of ESPHome's `web_server:` component. Name the switch as it is written in the plug's YAML, and optionally a power sensor in watts (kW and mW are converted) for the power graph, energy and cost. A user name and password are sent when `web_server:` sets `auth:`, with a basic or a digest login, whichever the plug asks for. Firmware from before 2026.1, which names entities in URLs by object ID, is recognised and asked that way. Several switches of one ESPHome device can switch several printers.
+- New config fields `esphome_switch` and `esphome_power_sensor` on `PUT /devices/{device_id}/config`, with the driver `esphome_http`.
+
 ## 0.7.0 - 2026-12-10
 
 ### New

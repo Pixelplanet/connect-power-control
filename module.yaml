@@ -61,8 +61,8 @@ egress:
   - option: http_host
     ports: [80, 443]
     from: process
-    why: Switches and reads a Tasmota or Shelly plug directly at the address you give that plug on the Plugs tab, on the port in that address, or 80 or 443 when it names none.
-    sends: Status queries and relay commands for that plug, with its password when you set one.
+    why: Switches and reads a Tasmota, Shelly or ESPHome plug directly at the address you give that plug on the Plugs tab, on the port in that address, or 80 or 443 when it names none.
+    sends: Status queries and relay commands for that plug, with its user name and password when you set them.
   - option: ha_url
     ports: [8123, 80, 443]
     from: process
