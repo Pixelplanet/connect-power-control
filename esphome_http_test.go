@@ -33,7 +33,8 @@ type fakeESPHome struct {
 	name     string // the switch's name, "Printer Plug" when empty
 	reading  string // the sensor's whole JSON, in place of sensor and value
 	failGets int    // how many reads of the switch fail before one is answered
-	leaked   bool   // a digest plug was sent the password itself
+	bare401  bool   // every request is refused with no login asked for
+	basic    bool   // a request came with a Basic login
 	user     string
 	password string
 	sensor   string // the sensor's state text, such as "95.3 W"
@@ -46,10 +47,14 @@ func (f *fakeESPHome) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	if _, _, ok := r.BasicAuth(); ok {
+		f.basic = true
+	}
+	if f.bare401 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if f.digest {
-		if _, _, ok := r.BasicAuth(); ok {
-			f.leaked = true
-		}
 		if !f.digestOK(r) {
 			w.Header().Set("WWW-Authenticate", `Digest realm="Login Required", qop="auth", nonce="`+f.nonce+`", opaque="0paque"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -445,7 +450,7 @@ func TestESPHomeHTTPDigestLogin(t *testing.T) {
 	if p := plugOf(m, cfg); p.PowerWatts == nil || *p.PowerWatts != 10 {
 		t.Fatalf("after the switch: %+v", p)
 	}
-	if fake.leaked {
+	if fake.basic {
 		t.Error("the password itself was sent to a plug that asks for a digest")
 	}
 
@@ -537,6 +542,82 @@ func TestESPHomeHTTPErrorsNameNoPlug(t *testing.T) {
 		}
 		if err := m.switchDevicePower(t.Context(), cfg, true); what != "sensor" && (err == nil || strings.Contains(m.scrubText(err.Error()), "office")) {
 			t.Errorf("%s: the event would say %v", what, err)
+		}
+	}
+}
+
+// The page and the dialog name the switch, so that two switches of one plug
+// can be told apart.
+func TestESPHomeHTTPPlugIsNamedByItsSwitch(t *testing.T) {
+	fake := &fakeESPHome{both: true, sensor: "1 W", value: 1}
+	m, first := startESPHome(t, fake)
+	second := first
+	second.ESPHomeSwitch = "Second Relay"
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	gone := first
+	gone.HTTPHost = normalizeHTTPHost(closed.URL)
+
+	_ = m.pollESPHomeHTTPPlug(t.Context(), first)
+	_ = m.pollESPHomeHTTPPlug(t.Context(), second)
+	_ = m.pollESPHomeHTTPPlug(t.Context(), gone)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for cfg, want := range map[*DeviceConfig]string{&first: "Printer Plug", &second: "Second Relay", &gone: "Printer Plug"} {
+		if got := m.plugSnapshotLocked(*cfg).FriendlyName; got != cfg.HTTPHost+" "+want {
+			t.Errorf("the plug %s %s is named %q", cfg.HTTPHost, want, got)
+		}
+	}
+}
+
+// A plug that once asked for a digest is never sent the password itself.
+func TestESPHomeHTTPNeverFallsBackToBasic(t *testing.T) {
+	fake := &fakeESPHome{digest: true, nonce: "n1", user: "esp", password: "s3cret"}
+	m, cfg := startESPHome(t, fake)
+	cfg.HTTPUser, cfg.HTTPPassword, cfg.ESPHomePowerSensor = "esp", "s3cret", ""
+	if err := m.pollESPHomeHTTPPlug(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.digest = false // whatever now answers at that address offers Basic
+	fake.mu.Unlock()
+	if err := m.pollESPHomeHTTPPlug(t.Context(), cfg); err == nil {
+		t.Error("a plug that turned to Basic was read")
+	}
+	if fake.basic {
+		t.Error("the password was sent as Basic to a plug that had asked for a digest")
+	}
+}
+
+func TestESPHomeHTTPSendsNoPasswordUnasked(t *testing.T) {
+	fake := &fakeESPHome{bare401: true}
+	m, cfg := startESPHome(t, fake)
+	cfg.HTTPPassword = "s3cret"
+	if err := m.pollESPHomeHTTPPlug(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+		t.Errorf("poll of a plug that asks for no known login: %v", err)
+	}
+	if fake.basic {
+		t.Error("the password was sent to a plug that did not ask for it")
+	}
+}
+
+// A digest header holds the user name in quotes, and ESP8266 splits it at
+// commas, so a user name with either cannot log in.
+func TestESPHomeHTTPRefusesAUserNameADigestCannotCarry(t *testing.T) {
+	for _, user := range []string{`a"b`, "a,b"} {
+		fake := &fakeESPHome{digest: true, nonce: "n1", user: user, password: "s3cret"}
+		m, cfg := startESPHome(t, fake)
+		cfg.HTTPUser, cfg.HTTPPassword = user, "s3cret"
+		if err := m.pollESPHomeHTTPPlug(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "user name cannot hold") {
+			t.Errorf("%q: poll answered %v", user, err)
+		}
+
+		access := &accessFake{allow: map[string]bool{actionConfigureResource: true, actionOperate: true}}
+		g := guardedModule(t, "user:manager", access)
+		g.devices = deviceapi.NewClient(onePrinter{})
+		body, _ := json.Marshal(map[string]any{"driver": "esphome_http", "http_host": cfg.HTTPHost, "esphome_switch": "Relay", "http_user": user, "http_password": "x", "tasmota_topic": ""})
+		if rec := serve(g, http.MethodPut, "/devices/p1/config", string(body)); rec.Code != http.StatusBadRequest {
+			t.Errorf("%q: saving answered %d", user, rec.Code)
 		}
 	}
 }

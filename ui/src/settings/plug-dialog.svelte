@@ -114,6 +114,16 @@
     return state === 'on' || state === 'off';
   };
 
+  const stateMessage = (result: PowerStatus): string => {
+    if (result.plug?.power !== 'ON') return t('power.setup.end.off');
+
+    const watts = readingOf(result.plug.power_watts);
+
+    return watts === undefined
+      ? t('power.setup.end.on')
+      : t('power.setup.end.onWatts', { watts: formatWatts(watts) });
+  };
+
   const endMessage = $derived.by((): string => {
     if (answer === undefined) return '';
     if (status === 'failure') {
@@ -124,13 +134,13 @@
           })
         : t('power.setup.end.silent', { printer: device.name });
     }
-    if (answer.plug?.power !== 'ON') return t('power.setup.end.off');
+    const state = stateMessage(answer);
 
-    const watts = readingOf(answer.plug.power_watts);
-
-    return watts === undefined
-      ? t('power.setup.end.on')
-      : t('power.setup.end.onWatts', { watts: formatWatts(watts) });
+    // A plug that answered may still report a fault, such as a power sensor
+    // it does not know.
+    return answer.plug?.last_error
+      ? t('power.setup.end.fault', { state, reason: answer.plug.last_error })
+      : state;
   });
 
   const pickKind = (info: PlugKindInfo): void => {

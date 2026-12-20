@@ -4486,7 +4486,7 @@ func (m *module) plugSnapshotLocked(cfg DeviceConfig) *PlugTelemetry {
 	case DriverTasmotaHTTP, DriverShellyHTTP:
 		friendly = cfg.HTTPHost
 	case DriverESPHomeHTTP:
-		friendly = cfg.HTTPHost + " " + cfg.ESPHomeSwitch
+		friendly = cfg.espHomeFriendlyName()
 	case DriverHomeAssistant:
 		friendly = cfg.HAEntityID
 	case DriverGenericMQTT:
@@ -4961,6 +4961,10 @@ func (m *module) routes() http.Handler {
 		}
 		if body.effectiveDriver() == DriverESPHomeHTTP && strings.TrimSpace(body.HTTPHost) != "" && body.espHomeSwitch() == "" {
 			refuse(w, r, InvalidInput.New("the name of the ESPHome switch is required"))
+			return
+		}
+		if body.effectiveDriver() == DriverESPHomeHTTP && !validESPHomeUser(body.HTTPUser) {
+			refuse(w, r, InvalidInput.New(errESPHomeUser.Error()))
 			return
 		}
 		if body.effectiveDriver() == DriverHomeAssistant {

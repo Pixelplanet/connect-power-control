@@ -98,6 +98,20 @@ func espHomeSwitchKey(name string) string {
 	return key
 }
 
+// espHomeFriendlyName names a plug by its address and its switch, so that two
+// switches of one device can be told apart.
+func (c DeviceConfig) espHomeFriendlyName() string {
+	return c.HTTPHost + " " + c.espHomeSwitch()
+}
+
+// errESPHomeUser is the answer for a user name a digest login cannot carry: the
+// header holds it in quotes, and ESP8266 splits the header at commas.
+var errESPHomeUser = errors.New(`The ESPHome user name cannot hold " or ,`)
+
+func validESPHomeUser(user string) bool {
+	return !strings.ContainsAny(user, `",`)
+}
+
 func (c DeviceConfig) espHomeSwitch() string {
 	return normalizeESPHomeEntity(c.ESPHomeSwitch, "switch")
 }
@@ -116,9 +130,10 @@ type espHomeLogin struct {
 var authParam = regexp.MustCompile(`([a-zA-Z]+)\s*=\s*(?:"([^"]*)"|([^\s,]+))`)
 
 // espHomeLoginOf reads the login a 401 asks for, or nil when it is none this
-// extension can answer. ESPHome's digest is MD5 with qop=auth.
+// extension can answer. ESPHome's digest is MD5 with qop=auth. A 401 that asks
+// for no login gets none: ESPHome always names the one it wants.
 func espHomeLoginOf(h http.Header) *espHomeLogin {
-	basic := len(h.Values("WWW-Authenticate")) == 0
+	basic := false
 	for _, challenge := range h.Values("WWW-Authenticate") {
 		scheme, rest, _ := strings.Cut(strings.TrimSpace(challenge), " ")
 		if strings.EqualFold(scheme, "Basic") {
@@ -143,10 +158,13 @@ func espHomeLoginOf(h http.Header) *espHomeLogin {
 }
 
 // sign puts the user name and password on a request, as the plug asked.
-func (l *espHomeLogin) sign(req *http.Request, user, password string) {
+func (l *espHomeLogin) sign(req *http.Request, user, password string) error {
 	if !l.digest {
 		req.SetBasicAuth(user, password)
-		return
+		return nil
+	}
+	if !validESPHomeUser(user) {
+		return errESPHomeUser
 	}
 	md5Hex := func(s string) string {
 		sum := md5.Sum([]byte(s))
@@ -164,11 +182,13 @@ func (l *espHomeLogin) sign(req *http.Request, user, password string) {
 		header += fmt.Sprintf(`, opaque="%s"`, l.opaque)
 	}
 	req.Header.Set("Authorization", header)
+	return nil
 }
 
 // espHomeHTTPRequest asks the plug, and answers its login when it has one. The
 // login it asked for is kept, so later requests carry it at once. The password
-// is sent only to a plug that asks, and in the way it asks for.
+// is sent only to a plug that asks, and in the way it asks for. A plug that once
+// asked for a digest is never sent the password itself, whatever it asks later.
 func (m *module) espHomeHTTPRequest(ctx context.Context, cfg DeviceConfig, method, path string) (int, []byte, error) {
 	base := cfg.httpBaseURL()
 	if base == "" {
@@ -188,7 +208,7 @@ func (m *module) espHomeHTTPRequest(ctx context.Context, cfg DeviceConfig, metho
 	if err == nil && status == http.StatusUnauthorized && cfg.HTTPPassword != "" {
 		// No login was sent yet, or the plug restarted and wants another one.
 		asked := espHomeLoginOf(header)
-		if asked != nil && (login == nil || asked.digest || login.digest) {
+		if asked != nil && (login == nil || asked.digest) {
 			if status, _, body, err = m.espHomeSend(ctx, cfg, method, base+path, asked); err == nil && status != http.StatusUnauthorized {
 				m.espHomeLogins.Store(host, asked)
 			}
@@ -213,7 +233,9 @@ func (m *module) espHomeSend(ctx context.Context, cfg DeviceConfig, method, addr
 		if user == "" {
 			user = "admin"
 		}
-		login.sign(req, user, cfg.HTTPPassword)
+		if err := login.sign(req, user, cfg.HTTPPassword); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	resp, err := m.getHTTPClient().Do(req)
 	if err != nil {
@@ -314,7 +336,7 @@ func espHomeWatts(raw []byte) (*float64, error) {
 
 func (m *module) markESPHomeOffline(cfg DeviceConfig, err error) {
 	m.mu.Lock()
-	plug := m.ensureDriverPlugLocked(cfg.plugKey(), DriverESPHomeHTTP, cfg.HTTPHost)
+	plug := m.ensureDriverPlugLocked(cfg.plugKey(), DriverESPHomeHTTP, cfg.espHomeFriendlyName())
 	offline := false
 	plug.Online = &offline
 	plug.LastError = err.Error()
@@ -367,7 +389,7 @@ func (m *module) pollESPHomeHTTPPlug(ctx context.Context, cfg DeviceConfig) erro
 	now := time.Now()
 	online := true
 	m.mu.Lock()
-	plug := m.ensureDriverPlugLocked(key, DriverESPHomeHTTP, cfg.HTTPHost)
+	plug := m.ensureDriverPlugLocked(key, DriverESPHomeHTTP, cfg.espHomeFriendlyName())
 	plug.Online = &online
 	plug.LastError = sensorErr
 	plug.UpdatedAt = &now

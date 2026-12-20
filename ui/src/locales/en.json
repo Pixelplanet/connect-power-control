@@ -132,6 +132,7 @@
   "power.setup.end.on": "It is on.",
   "power.setup.end.onWatts": "It is on and draws {watts}.",
   "power.setup.end.off": "It is off.",
+  "power.setup.end.fault": "{state} It reported: {reason}",
   "power.setup.end.silent": "The plug is saved for {printer}, but Connect has not heard from it. Check that the plug has power and that the details are right.",
   "power.setup.end.silentBecause": "The plug is saved for {printer}, but it did not answer: {reason}",
   "power.setup.end.change": "Change the details",
