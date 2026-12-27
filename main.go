@@ -37,7 +37,7 @@ import (
 const (
 	name    = "connect-power-control"
 	logName = "connect-power-control"
-	release = extension.Version("0.7.0")
+	release = extension.Version("0.8.0")
 
 	defaultMQTTPort     = 1883
 	defaultMQTTTLSPort  = 8883
