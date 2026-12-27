@@ -5012,6 +5012,10 @@ func (m *module) routes() http.Handler {
 				return
 			}
 		}
+		// Before the save, which starts a poll of its own.
+		if normalizedCfg.Driver == DriverESPHomeHTTP && body.HTTPPassword != "" {
+			m.forgetESPHomeLogin(normalizedCfg)
+		}
 		if err := m.saveConfig(r.Context(), deviceID, body); err != nil {
 			if errors.Is(err, errPlugPasswordRetype) {
 				refuse(w, r, InvalidInput.New(err.Error()))

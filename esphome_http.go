@@ -188,7 +188,8 @@ func (l *espHomeLogin) sign(req *http.Request, user, password string) error {
 // espHomeHTTPRequest asks the plug, and answers its login when it has one. The
 // login it asked for is kept, so later requests carry it at once. The password
 // is sent only to a plug that asks, and in the way it asks for. A plug that once
-// asked for a digest is never sent the password itself, whatever it asks later.
+// asked for a digest is never sent the password itself, whatever it asks later,
+// until a person types the password again.
 func (m *module) espHomeHTTPRequest(ctx context.Context, cfg DeviceConfig, method, path string) (int, []byte, error) {
 	base := cfg.httpBaseURL()
 	if base == "" {
@@ -221,6 +222,12 @@ func (m *module) espHomeHTTPRequest(ctx context.Context, cfg DeviceConfig, metho
 		return status, body, errors.New("ESPHome web server authentication failed (check user name and password)")
 	}
 	return status, body, nil
+}
+
+// forgetESPHomeLogin drops the login a plug asked for. A person who types the
+// password again may have changed the plug from a digest login to Basic.
+func (m *module) forgetESPHomeLogin(cfg DeviceConfig) {
+	m.espHomeLogins.Delete(strings.ToLower(cfg.httpBaseURL()))
 }
 
 func (m *module) espHomeSend(ctx context.Context, cfg DeviceConfig, method, address string, login *espHomeLogin) (int, http.Header, []byte, error) {

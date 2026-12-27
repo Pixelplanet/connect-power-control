@@ -589,6 +589,43 @@ func TestESPHomeHTTPNeverFallsBackToBasic(t *testing.T) {
 	}
 }
 
+// A plug whose YAML changed from a digest login to Basic works again once the
+// password is typed again, and not after a save that only keeps it.
+func TestESPHomeHTTPTypingThePasswordAgainForgetsTheLogin(t *testing.T) {
+	fake := &fakeESPHome{user: "esp", password: "s3cret"} // it asks for Basic now
+	_, cfg := startESPHome(t, fake)
+	cfg.HTTPUser, cfg.HTTPPassword, cfg.ESPHomePowerSensor = "esp", "s3cret", ""
+	m := guardedModule(t, "user:manager", &accessFake{allow: map[string]bool{actionConfigureResource: true, actionOperate: true}})
+	m.devices = deviceapi.NewClient(onePrinter{})
+	m.configs["p1"] = cfg
+	host := strings.ToLower(cfg.httpBaseURL())
+	m.espHomeLogins.Store(host, &espHomeLogin{digest: true, nonce: "n1"})
+
+	// loginAfter saves the plug and says whether the login kept is a digest,
+	// and whether the plug was sent a Basic one.
+	loginAfter := func(password string, keep bool) (digest, basic bool) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"driver": "esphome_http", "http_host": cfg.HTTPHost, "esphome_switch": cfg.ESPHomeSwitch, "http_user": "esp", "http_password": password, "keep_http_password": keep, "tasmota_topic": ""})
+		if rec := serve(m, http.MethodPut, "/devices/p1/config", string(body)); rec.Code != http.StatusOK {
+			t.Fatalf("saving answered %d: %s", rec.Code, rec.Body)
+		}
+		login, ok := m.espHomeLogins.Load(host)
+		if !ok {
+			t.Fatal("no login is kept after the save")
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return login.(*espHomeLogin).digest, fake.basic
+	}
+
+	if digest, basic := loginAfter("", true); !digest || basic {
+		t.Errorf("a save that keeps the password: digest %v, sent as Basic %v", digest, basic)
+	}
+	if digest, basic := loginAfter("s3cret", false); digest || !basic {
+		t.Errorf("after typing the password again: digest %v, sent as Basic %v", digest, basic)
+	}
+}
+
 func TestESPHomeHTTPSendsNoPasswordUnasked(t *testing.T) {
 	fake := &fakeESPHome{bare401: true}
 	m, cfg := startESPHome(t, fake)
